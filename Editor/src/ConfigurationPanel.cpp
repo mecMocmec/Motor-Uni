@@ -2,6 +2,7 @@
 
 #include <Engine/Application.h>
 #include <Engine/CameraController.h>
+#include <Engine/ComponentCamera.h>
 #include <Engine/Renderer.h>
 #include <Engine/ResourceStats.h>
 #include <Engine/Scene.h>
@@ -30,12 +31,12 @@ float KbToMb(std::uint64_t kilobytes)
 {
     return static_cast<float>(static_cast<double>(kilobytes) / 1024.0);
 }
-}
+} // namespace
 
 void ConfigurationPanel::Draw(Engine::Application& app, bool& open, bool cameraCapturing)
 {
     ImGui::SetNextWindowSize(ImVec2(460.0f, 680.0f), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin("Configuration", &open))
+    if (ImGui::Begin("Configuracion", &open))
     {
         DrawFpsSection(app);
         DrawWindowSection(app);
@@ -188,6 +189,27 @@ void ConfigurationPanel::DrawRendererSection(Engine::Application& app)
     ImGui::Checkbox("Wireframe", &settings.wireframe);
     ImGui::Checkbox("Alpha blend (GL_BLEND)", &settings.blend);
 
+    ImGui::Separator();
+    ImGui::Checkbox("Frustum culling", &settings.frustumCulling);
+    if (settings.frustumCulling)
+    {
+        ImGui::Indent();
+        int source = static_cast<int>(settings.cullingSource);
+        const char* sourceItems[] = {"Editor camera", "Scene camera (first Camera GameObject)"};
+        if (ImGui::Combo("Cull against", &source, sourceItems, 2))
+        {
+            settings.cullingSource = static_cast<Engine::CullingSource>(source);
+        }
+        ImGui::Unindent();
+    }
+    ImGui::Checkbox("Draw AABBs", &settings.drawAabbs);
+    ImGui::Checkbox("Draw camera frustums", &settings.drawCameraFrustums);
+    ImGui::Checkbox("Highlight selection", &settings.highlightSelection);
+
+    const Engine::RenderStats& stats = renderer.GetStats();
+    ImGui::Text("Meshes: %d total, %d drawn, %d culled", stats.meshesTotal, stats.meshesDrawn, stats.meshesCulled);
+    ImGui::Separator();
+
     ImGui::BeginDisabled();
     bool lighting = false;
     ImGui::Checkbox("Lighting (GL_LIGHTING)", &lighting);
@@ -212,22 +234,21 @@ void ConfigurationPanel::DrawCameraSection(Engine::Application& app)
     }
 
     Engine::CameraController& controller = app.GetEditorCamera();
-    Engine::Camera& camera = controller.GetCamera();
+    Engine::ComponentCamera& camera = controller.GetCamera();
 
     float fov = camera.GetFovDegrees();
     if (ImGui::SliderFloat("Vertical FOV", &fov, 30.0f, 120.0f, "%.0f deg"))
     {
         camera.SetFovDegrees(fov);
     }
-    
     const Engine::Renderer& renderer = app.GetRenderer();
     const float aspect = renderer.TargetHeight() > 0 ? static_cast<float>(renderer.TargetWidth()) / static_cast<float>(renderer.TargetHeight()) : 1.0f;
     const float horizontalFov = glm::degrees(2.0f * std::atan(std::tan(glm::radians(fov) * 0.5f) * aspect));
     ImGui::Text("Horizontal FOV: %.1f deg (aspect %.2f)", horizontalFov, aspect);
 
-    const glm::vec3& position = camera.GetPosition();
+    const glm::vec3& position = controller.GetPosition();
     ImGui::Text("Position: %.2f, %.2f, %.2f", position.x, position.y, position.z);
-    ImGui::Text("Yaw: %.1f deg   Pitch: %.1f deg", glm::degrees(camera.GetYaw()), glm::degrees(camera.GetPitch()));
+    ImGui::Text("Yaw: %.1f deg   Pitch: %.1f deg", glm::degrees(controller.GetYaw()), glm::degrees(controller.GetPitch()));
     ImGui::Text("Near: %.3f   Far: %.1f (automatic)", camera.GetNearPlane(), camera.GetFarPlane());
 
     float speed = controller.GetMoveSpeed();
@@ -434,6 +455,7 @@ void ConfigurationPanel::DrawMemorySection(Engine::Application& app)
         ImGui::TextDisabled("GPU memory: not reported by this driver");
     }
 
+    // Historial del consum del procés, una mostra cada 0,25 s.
     m_memoryTimer += ImGui::GetIO().DeltaTime;
     if (m_memoryTimer >= 0.25f)
     {
@@ -494,4 +516,4 @@ void ConfigurationPanel::DrawSoftwareSection(Engine::Application& app)
     ImGui::Separator();
     ImGui::Text("Platform: %s   Video driver: %s", info.platform.c_str(), info.videoDriver.c_str());
 }
-}
+} // namespace Editor

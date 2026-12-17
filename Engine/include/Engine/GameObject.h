@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Engine/Aabb.h"
 #include "Engine/Component.h"
 
 #include <glm/glm.hpp>
@@ -58,16 +59,23 @@ public:
         return nullptr;
     }
 
+    bool HasAabb() const { return m_hasAabb; }
+    const Aabb& GetWorldAabb() const { return m_worldAabb; }
+
     bool ComputeWorldAabb(glm::vec3& outMin, glm::vec3& outMax) const;
 
     void UpdateTransforms(const glm::mat4& parentGlobal);
 
 private:
+    void UpdateAabb();
+
     std::string m_name;
     bool m_active = true;
     GameObject* m_parent = nullptr;
     std::vector<std::unique_ptr<GameObject>> m_children;
     std::vector<std::unique_ptr<Component>> m_components;
     ComponentTransform* m_transform = nullptr;
+    Aabb m_worldAabb;
+    bool m_hasAabb = false;
 };
-} 
+}

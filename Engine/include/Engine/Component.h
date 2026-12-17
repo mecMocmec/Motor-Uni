@@ -8,7 +8,8 @@ enum class ComponentType
 {
     Transform,
     Mesh,
-    Texture 
+    Texture,
+    Camera
 };
 
 class Component
@@ -31,4 +32,4 @@ private:
     GameObject* m_owner;
     bool m_active = true;
 };
-} 
+}

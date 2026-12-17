@@ -12,28 +12,18 @@ namespace
 {
 void AccumulateAabb(const GameObject& gameObject, glm::vec3& outMin, glm::vec3& outMax, bool& found)
 {
-    const ComponentMesh* meshComponent = gameObject.GetComponent<ComponentMesh>();
-    if (meshComponent != nullptr && meshComponent->GetMesh() != nullptr)
+    if (gameObject.HasAabb())
     {
-        const Mesh& mesh = *meshComponent->GetMesh();
-        const glm::mat4& global = gameObject.GetTransform().GetGlobalMatrix();
-        for (int corner = 0; corner < 8; ++corner)
-        {
-            const glm::vec3 local((corner & 1) ? mesh.GetAabbMax().x : mesh.GetAabbMin().x,
-                                  (corner & 2) ? mesh.GetAabbMax().y : mesh.GetAabbMin().y,
-                                  (corner & 4) ? mesh.GetAabbMax().z : mesh.GetAabbMin().z);
-            const glm::vec3 world = glm::vec3(global * glm::vec4(local, 1.0f));
-            outMin = glm::min(outMin, world);
-            outMax = glm::max(outMax, world);
-            found = true;
-        }
+        outMin = glm::min(outMin, gameObject.GetWorldAabb().min);
+        outMax = glm::max(outMax, gameObject.GetWorldAabb().max);
+        found = true;
     }
     for (const auto& child : gameObject.GetChildren())
     {
         AccumulateAabb(*child, outMin, outMax, found);
     }
 }
-} 
+}
 
 GameObject::GameObject(std::string name, GameObject* parent) : m_name(std::move(name)), m_parent(parent)
 {
@@ -74,12 +64,26 @@ bool GameObject::ComputeWorldAabb(glm::vec3& outMin, glm::vec3& outMax) const
     return found;
 }
 
+void GameObject::UpdateAabb()
+{
+    const ComponentMesh* meshComponent = GetComponent<ComponentMesh>();
+    if (meshComponent == nullptr || meshComponent->GetMesh() == nullptr)
+    {
+        m_hasAabb = false;
+        return;
+    }
+    const Mesh& mesh = *meshComponent->GetMesh();
+    m_worldAabb = Aabb{mesh.GetAabbMin(), mesh.GetAabbMax()}.Transformed(m_transform->GetGlobalMatrix());
+    m_hasAabb = true;
+}
+
 void GameObject::UpdateTransforms(const glm::mat4& parentGlobal)
 {
     m_transform->UpdateGlobal(parentGlobal);
+    UpdateAabb();
     for (const auto& child : m_children)
     {
         child->UpdateTransforms(m_transform->GetGlobalMatrix());
     }
 }
-} 
+}

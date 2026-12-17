@@ -4,6 +4,7 @@
 
 #include <Engine/Application.h>
 #include <Engine/CameraController.h>
+#include <Engine/ComponentCamera.h>
 #include <Engine/ComponentMesh.h>
 #include <Engine/ComponentTexture.h>
 #include <Engine/ComponentTransform.h>
@@ -24,13 +25,21 @@ namespace Editor
 {
 namespace
 {
+void CreateSceneCamera(Engine::Scene& scene)
+{
+    Engine::GameObject& gameObject = scene.CreateGameObject("Camera");
+    gameObject.AddComponent<Engine::ComponentCamera>();
+    gameObject.GetTransform().SetPosition(glm::vec3(0.0f, 1.5f, -6.0f));
+    scene.Select(&gameObject);
+}
+
 void CreatePrimitive(Engine::Scene& scene, const char* name, std::shared_ptr<Engine::Mesh> mesh)
 {
     Engine::GameObject& gameObject = scene.CreateGameObject(name);
     gameObject.AddComponent<Engine::ComponentMesh>(std::move(mesh));
     scene.Select(&gameObject);
 }
-}
+} // namespace
 
 EditorUI::EditorUI()
 {
@@ -209,29 +218,33 @@ void EditorUI::DrawMainMenu(Engine::Application& app)
         {
             CreatePrimitive(scene, "Cylinder", Engine::Primitives::CreateCylinder());
         }
+        if (ImGui::MenuItem("Create Camera"))
+        {
+            CreateSceneCamera(scene);
+        }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View"))
     {
-        ImGui::MenuItem("Scene", nullptr, &m_showScene);
-        ImGui::MenuItem("Hierarchy", nullptr, &m_showHierarchy);
+        ImGui::MenuItem("Escena", nullptr, &m_showScene);
+        ImGui::MenuItem("Jerarquia", nullptr, &m_showHierarchy);
         ImGui::MenuItem("Inspector", nullptr, &m_showInspector);
-        ImGui::MenuItem("Console", nullptr, &m_showConsole);
-        ImGui::MenuItem("Configuration", nullptr, &m_showConfiguration);
+        ImGui::MenuItem("Consola", nullptr, &m_showConsole);
+        ImGui::MenuItem("Configuracion", nullptr, &m_showConfiguration);
         ImGui::MenuItem("About", nullptr, &m_showAbout);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help"))
     {
-        if (ImGui::MenuItem("GitHub documentation"))
+        if (ImGui::MenuItem("Documentacion del GitHub"))
         {
             ProjectInfo::OpenRepositoryPage("/docs");
         }
-        if (ImGui::MenuItem("Report a bug"))
+        if (ImGui::MenuItem("Reportar un bug"))
         {
             ProjectInfo::OpenRepositoryPage("/issues");
         }
-        if (ImGui::MenuItem("Download latest"))
+        if (ImGui::MenuItem("Descargar ultimo"))
         {
             ProjectInfo::OpenRepositoryPage("/releases");
         }
@@ -248,7 +261,7 @@ void EditorUI::DrawScenePanel(Engine::Application& app)
     float viewportHeight = 1.0f;
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    if (ImGui::Begin("Scene", &m_showScene))
+    if (ImGui::Begin("Escena", &m_showScene))
     {
         const ImVec2 size = ImGui::GetContentRegionAvail();
         if (size.x > 1.0f && size.y > 1.0f)
@@ -281,7 +294,7 @@ void EditorUI::DrawScenePanel(Engine::Application& app)
 
 void EditorUI::DrawConsolePanel()
 {
-    if (ImGui::Begin("Console", &m_showConsole))
+    if (ImGui::Begin("Consola", &m_showConsole))
     {
         if (ImGui::Button("Clear"))
         {
@@ -307,7 +320,7 @@ void EditorUI::DrawConsolePanel()
 
 void EditorUI::DrawHierarchyPanel(Engine::Scene& scene)
 {
-    if (ImGui::Begin("Hierarchy", &m_showHierarchy))
+    if (ImGui::Begin("Jerarquia", &m_showHierarchy))
     {
         Engine::GameObject* toDelete = nullptr;
         Engine::GameObject* addChildTo = nullptr;
@@ -425,6 +438,7 @@ void EditorUI::DrawInspectorPanel(Engine::Scene& scene)
             DrawTransformSection(*gameObject);
             DrawMeshSection(*gameObject);
             DrawTextureSection(*gameObject);
+            DrawCameraSection(*gameObject);
         }
     }
     ImGui::End();
@@ -538,5 +552,35 @@ void EditorUI::DrawTextureSection(Engine::GameObject& gameObject)
 
     const ImTextureID preview = static_cast<ImTextureID>(static_cast<std::uintptr_t>(texture->GetId()));
     ImGui::Image(preview, ImVec2(128.0f, 128.0f), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+}
+void EditorUI::DrawCameraSection(Engine::GameObject& gameObject)
+{
+    Engine::ComponentCamera* camera = gameObject.GetComponent<Engine::ComponentCamera>();
+    if (camera == nullptr || !ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        return;
+    }
+
+    bool active = camera->IsActive();
+    if (ImGui::Checkbox("Active##camera", &active))
+    {
+        camera->SetActive(active);
+    }
+
+    float fov = camera->GetFovDegrees();
+    if (ImGui::SliderFloat("Vertical FOV", &fov, 30.0f, 120.0f, "%.0f deg"))
+    {
+        camera->SetFovDegrees(fov);
+    }
+
+    float nearPlane = camera->GetNearPlane();
+    float farPlane = camera->GetFarPlane();
+    bool changed = ImGui::DragFloat("Near plane", &nearPlane, 0.01f, 0.001f, 1000.0f, "%.3f");
+    changed |= ImGui::DragFloat("Far plane", &farPlane, 1.0f, 0.01f, 100000.0f, "%.1f");
+    if (changed)
+    {
+        nearPlane = nearPlane < 0.001f ? 0.001f : nearPlane;
+        camera->SetClipPlanes(nearPlane, farPlane < nearPlane + 0.01f ? nearPlane + 0.01f : farPlane);
+    }
 }
 }

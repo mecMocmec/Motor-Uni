@@ -14,7 +14,7 @@ namespace Engine
 class Application;
 class GameObject;
 class Scene;
-}
+} // namespace Engine
 
 namespace Editor
 {
@@ -45,6 +45,7 @@ private:
     void DrawTransformSection(Engine::GameObject& gameObject);
     void DrawMeshSection(Engine::GameObject& gameObject);
     void DrawTextureSection(Engine::GameObject& gameObject);
+    void DrawCameraSection(Engine::GameObject& gameObject);
 
     std::vector<std::string> m_consoleLines;
     CameraInputHandler m_cameraInput;
@@ -59,4 +60,4 @@ private:
     bool m_showInspector = true;
     bool m_initialised = false;
 };
-}
+} // namespace Editor

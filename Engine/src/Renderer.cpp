@@ -1,6 +1,6 @@
 #include "Engine/Renderer.h"
 
-#include "Engine/Camera.h"
+#include "Engine/ComponentCamera.h"
 #include "Engine/ComponentMesh.h"
 #include "Engine/ComponentTexture.h"
 #include "Engine/ComponentTransform.h"
@@ -56,6 +56,10 @@ void main()
     {
         color = vec4(flat_color, 1.0);
     }
+    else if (use_flat_color == 2)
+    {
+        color = vec4(vNormal, 1.0);
+    }
     else if (use_texture == 1)
     {
         color = texture(ourTexture, vTexCoord);
@@ -66,6 +70,11 @@ void main()
     }
 }
 )";
+
+const glm::vec3 kColorVisible(0.2f, 0.9f, 0.3f);
+const glm::vec3 kColorCulled(0.95f, 0.2f, 0.2f);
+const glm::vec3 kColorCameraFrustum(1.0f, 1.0f, 1.0f);
+const glm::vec3 kColorSelectionBox(1.0f, 0.9f, 0.1f);
 
 GLuint CompileShader(GLenum type, const char* source)
 {
@@ -84,6 +93,61 @@ GLuint CompileShader(GLenum type, const char* source)
         return 0;
     }
     return shader;
+}
+
+const ComponentCamera* FindSceneCamera(const GameObject& gameObject)
+{
+    if (!gameObject.IsActive())
+    {
+        return nullptr;
+    }
+    const ComponentCamera* camera = gameObject.GetComponent<ComponentCamera>();
+    if (camera != nullptr && camera->IsActive())
+    {
+        return camera;
+    }
+    for (const auto& child : gameObject.GetChildren())
+    {
+        if (const ComponentCamera* found = FindSceneCamera(*child))
+        {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+void CollectCameraFrustums(const GameObject& gameObject, float aspect, DebugDraw& debug)
+{
+    if (!gameObject.IsActive())
+    {
+        return;
+    }
+    const ComponentCamera* camera = gameObject.GetComponent<ComponentCamera>();
+    if (camera != nullptr && camera->IsActive())
+    {
+        debug.AddFrustum(camera->GetFrustum(aspect), kColorCameraFrustum);
+    }
+    for (const auto& child : gameObject.GetChildren())
+    {
+        CollectCameraFrustums(*child, aspect, debug);
+    }
+}
+
+void CollectAabbs(const GameObject& gameObject, const Frustum* cullingFrustum, DebugDraw& debug)
+{
+    if (!gameObject.IsActive())
+    {
+        return;
+    }
+    if (gameObject.HasAabb())
+    {
+        const bool culled = cullingFrustum != nullptr && cullingFrustum->Test(gameObject.GetWorldAabb()) == FrustumResult::Outside;
+        debug.AddBox(gameObject.GetWorldAabb(), culled ? kColorCulled : kColorVisible);
+    }
+    for (const auto& child : gameObject.GetChildren())
+    {
+        CollectAabbs(*child, cullingFrustum, debug);
+    }
 }
 }
 
@@ -122,6 +186,7 @@ bool Renderer::Init()
     m_locFlatColor = glGetUniformLocation(m_program, "flat_color");
 
     m_checkers = Texture::CreateCheckers();
+    m_debug.Init();
 
     ResizeTarget(800, 600);
     ENGINE_LOG("Renderer initialised");
@@ -131,6 +196,7 @@ bool Renderer::Init()
 void Renderer::Shutdown()
 {
     m_checkers.reset();
+    m_debug.Shutdown();
     DestroyTarget();
     glDeleteProgram(m_program);
     m_program = 0;
@@ -181,7 +247,7 @@ void Renderer::ResizeTarget(int width, int height)
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-void Renderer::RenderScene(const Scene& scene, const Camera& camera)
+void Renderer::RenderScene(const Scene& scene, const ComponentCamera& camera)
 {
     if (m_fbo == 0)
     {
@@ -213,8 +279,8 @@ void Renderer::RenderScene(const Scene& scene, const Camera& camera)
     glPolygonMode(GL_FRONT_AND_BACK, m_settings.wireframe ? GL_LINE : GL_FILL);
 
     const float aspect = static_cast<float>(m_width) / static_cast<float>(m_height);
-    const glm::mat4 view = camera.ViewMatrix();
-    const glm::mat4 projection = camera.ProjectionMatrix(aspect);
+    const glm::mat4 view = camera.GetViewMatrix();
+    const glm::mat4 projection = camera.GetProjectionMatrix(aspect);
 
     glUseProgram(m_program);
     glUniformMatrix4fv(m_locView, 1, GL_FALSE, glm::value_ptr(view));
@@ -222,7 +288,20 @@ void Renderer::RenderScene(const Scene& scene, const Camera& camera)
     glUniform1i(m_locSampler, 0);
     glUniform1i(m_locUseFlatColor, 0);
 
-    DrawGameObject(scene.GetRoot());
+    m_stats = RenderStats{};
+    Frustum cullingFrustum;
+    const Frustum* activeFrustum = nullptr;
+    if (m_settings.frustumCulling)
+    {
+        const ComponentCamera* sceneCamera = FindSceneCamera(scene.GetRoot());
+        const bool useSceneCamera = m_settings.cullingSource == CullingSource::SceneCamera && sceneCamera != nullptr;
+        cullingFrustum = (useSceneCamera ? *sceneCamera : camera).GetFrustum(aspect);
+        activeFrustum = &cullingFrustum;
+    }
+
+    DrawGameObject(scene.GetRoot(), activeFrustum);
+    DrawSelectionHighlight(scene.GetSelected());
+    DrawDebugLines(scene, aspect, activeFrustum);
 
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     glDisable(GL_BLEND);
@@ -231,7 +310,75 @@ void Renderer::RenderScene(const Scene& scene, const Camera& camera)
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-void Renderer::DrawGameObject(const GameObject& gameObject) const
+void Renderer::DrawGameObject(const GameObject& gameObject, const Frustum* cullingFrustum)
+{
+    if (!gameObject.IsActive())
+    {
+        return;
+    }
+
+    const ComponentMesh* meshComponent = gameObject.GetComponent<ComponentMesh>();
+    if (meshComponent != nullptr && meshComponent->IsActive() && meshComponent->GetMesh() != nullptr)
+    {
+        ++m_stats.meshesTotal;
+        const bool culled = cullingFrustum != nullptr && gameObject.HasAabb() && cullingFrustum->Test(gameObject.GetWorldAabb()) == FrustumResult::Outside;
+        if (culled)
+        {
+            ++m_stats.meshesCulled;
+        }
+        else
+        {
+            ++m_stats.meshesDrawn;
+
+            const glm::mat4& model = gameObject.GetTransform().GetGlobalMatrix();
+            glUniformMatrix4fv(m_locModel, 1, GL_FALSE, glm::value_ptr(model));
+
+            const Texture* texture = nullptr;
+            const ComponentTexture* textureComponent = gameObject.GetComponent<ComponentTexture>();
+            if (textureComponent != nullptr && textureComponent->IsActive())
+            {
+                texture = textureComponent->UseCheckers() ? m_checkers.get() : textureComponent->GetTexture().get();
+            }
+
+            glUniform1i(m_locUseTexture, texture != nullptr ? 1 : 0);
+            if (texture != nullptr)
+            {
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, texture->GetId());
+            }
+
+            meshComponent->GetMesh()->Draw();
+
+            if (texture != nullptr)
+            {
+                glBindTexture(GL_TEXTURE_2D, 0);
+            }
+
+            if (meshComponent->ShowTriangleNormals() || meshComponent->ShowVertexNormals())
+            {
+                glUniform1i(m_locUseFlatColor, 1);
+                if (meshComponent->ShowTriangleNormals())
+                {
+                    glUniform3f(m_locFlatColor, 0.2f, 0.9f, 1.0f);
+                    meshComponent->GetMesh()->DrawTriangleNormals();
+                }
+                if (meshComponent->ShowVertexNormals())
+                {
+                    glUniform3f(m_locFlatColor, 1.0f, 0.85f, 0.2f);
+                    meshComponent->GetMesh()->DrawVertexNormals();
+                }
+                glUniform1i(m_locUseFlatColor, 0);
+            }
+        }
+    }
+
+    for (const auto& child : gameObject.GetChildren())
+    {
+        DrawGameObject(*child, cullingFrustum);
+    }
+}
+
+void Renderer::DrawMeshesFlat(const GameObject& gameObject)
 {
     if (!gameObject.IsActive())
     {
@@ -243,48 +390,67 @@ void Renderer::DrawGameObject(const GameObject& gameObject) const
     {
         const glm::mat4& model = gameObject.GetTransform().GetGlobalMatrix();
         glUniformMatrix4fv(m_locModel, 1, GL_FALSE, glm::value_ptr(model));
-
-        const Texture* texture = nullptr;
-        const ComponentTexture* textureComponent = gameObject.GetComponent<ComponentTexture>();
-        if (textureComponent != nullptr && textureComponent->IsActive())
-        {
-            texture = textureComponent->UseCheckers() ? m_checkers.get() : textureComponent->GetTexture().get();
-        }
-
-        glUniform1i(m_locUseTexture, texture != nullptr ? 1 : 0);
-        if (texture != nullptr)
-        {
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, texture->GetId());
-        }
-
         meshComponent->GetMesh()->Draw();
-
-        if (texture != nullptr)
-        {
-            glBindTexture(GL_TEXTURE_2D, 0);
-        }
-
-        if (meshComponent->ShowTriangleNormals() || meshComponent->ShowVertexNormals())
-        {
-            glUniform1i(m_locUseFlatColor, 1);
-            if (meshComponent->ShowTriangleNormals())
-            {
-                glUniform3f(m_locFlatColor, 0.2f, 0.9f, 1.0f);
-                meshComponent->GetMesh()->DrawTriangleNormals();
-            }
-            if (meshComponent->ShowVertexNormals())
-            {
-                glUniform3f(m_locFlatColor, 1.0f, 0.85f, 0.2f);
-                meshComponent->GetMesh()->DrawVertexNormals();
-            }
-            glUniform1i(m_locUseFlatColor, 0);
-        }
     }
-
     for (const auto& child : gameObject.GetChildren())
     {
-        DrawGameObject(*child);
+        DrawMeshesFlat(*child);
     }
+}
+
+void Renderer::DrawSelectionHighlight(const GameObject* selected)
+{
+    if (!m_settings.highlightSelection || selected == nullptr)
+    {
+        return;
+    }
+
+    glUniform1i(m_locUseFlatColor, 1);
+    glUniform3f(m_locFlatColor, 1.0f, 0.6f, 0.1f);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    glEnable(GL_POLYGON_OFFSET_LINE);
+    glPolygonOffset(-1.0f, -1.0f);
+    glDepthFunc(GL_LEQUAL);
+
+    DrawMeshesFlat(*selected);
+
+    glDepthFunc(GL_LESS);
+    glDisable(GL_POLYGON_OFFSET_LINE);
+    glPolygonMode(GL_FRONT_AND_BACK, m_settings.wireframe ? GL_LINE : GL_FILL);
+    glUniform1i(m_locUseFlatColor, 0);
+}
+
+void Renderer::DrawDebugLines(const Scene& scene, float aspect, const Frustum* cullingFrustum)
+{
+    m_debug.Clear();
+
+    if (m_settings.drawCameraFrustums)
+    {
+        CollectCameraFrustums(scene.GetRoot(), aspect, m_debug);
+    }
+    if (m_settings.drawAabbs)
+    {
+        CollectAabbs(scene.GetRoot(), cullingFrustum, m_debug);
+    }
+    if (m_settings.highlightSelection && scene.GetSelected() != nullptr)
+    {
+        Aabb box;
+        if (scene.GetSelected()->ComputeWorldAabb(box.min, box.max))
+        {
+            m_debug.AddBox(box, kColorSelectionBox);
+        }
+    }
+
+    if (m_debug.IsEmpty())
+    {
+        return;
+    }
+
+    const glm::mat4 identity(1.0f);
+    glUniformMatrix4fv(m_locModel, 1, GL_FALSE, glm::value_ptr(identity));
+    glUniform1i(m_locUseFlatColor, 2);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    m_debug.Draw();
+    glUniform1i(m_locUseFlatColor, 0);
 }
 }

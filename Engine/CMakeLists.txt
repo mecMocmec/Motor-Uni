@@ -6,9 +6,11 @@ find_package(DevIL REQUIRED)
 
 add_library(Engine STATIC
     src/Application.cpp
-    src/Camera.cpp
     src/CameraController.cpp
+    src/ComponentCamera.cpp
     src/ComponentTransform.cpp
+    src/DebugDraw.cpp
+    src/Frustum.cpp
     src/GameObject.cpp
     src/Log.cpp
     src/Mesh.cpp
@@ -26,7 +28,6 @@ target_link_libraries(Engine
     PRIVATE assimp::assimp ${IL_LIBRARIES} ${ILU_LIBRARIES} ${ILUT_LIBRARIES}
 )
 target_include_directories(Engine PRIVATE ${IL_INCLUDE_DIR})
-
 
 if(WIN32)
     target_link_libraries(Engine PRIVATE psapi advapi32)

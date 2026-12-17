@@ -1,5 +1,9 @@
 #include "Engine/CameraController.h"
 
+#include "Engine/ComponentTransform.h"
+
+#include <glm/gtc/quaternion.hpp>
+
 #include <algorithm>
 #include <cmath>
 
@@ -9,16 +13,54 @@ namespace
 {
 constexpr float kMinDistance = 0.01f;
 constexpr float kMaxDistance = 1.0e6f;
-constexpr float kDollyDragFactor = 0.01f;   
+constexpr float kDollyDragFactor = 0.01f;
 constexpr float kMinSpeed = 0.01f;
 constexpr float kMaxSpeed = 10000.0f;
-constexpr float kVelocitySmoothing = 12.0f; 
+constexpr float kVelocitySmoothing = 12.0f;
 constexpr float kFocusSmoothing = 10.0f;
-} 
+constexpr float kMaxPitch = 89.0f * 3.14159265358979323846f / 180.0f;
+}
 
-CameraController::CameraController()
+CameraController::CameraController() : m_cameraObject("Editor Camera")
 {
+    m_cameraComponent = &m_cameraObject.AddComponent<ComponentCamera>();
     Frame(glm::vec3(0.0f), 1.5f, true, false);
+}
+
+glm::vec3 CameraController::Forward() const
+{
+    return glm::vec3(std::sin(m_yaw) * std::cos(m_pitch), std::sin(m_pitch), -std::cos(m_yaw) * std::cos(m_pitch));
+}
+
+glm::vec3 CameraController::Right() const
+{
+    return glm::vec3(std::cos(m_yaw), 0.0f, std::sin(m_yaw));
+}
+
+glm::vec3 CameraController::Up() const
+{
+    return glm::cross(Right(), Forward());
+}
+
+void CameraController::SetYawPitch(float yaw, float pitch)
+{
+    m_yaw = yaw;
+    m_pitch = std::clamp(pitch, -kMaxPitch, kMaxPitch);
+}
+
+void CameraController::LookDirection(const glm::vec3& direction)
+{
+    const glm::vec3 d = glm::normalize(direction);
+    SetYawPitch(std::atan2(d.x, -d.z), std::asin(std::clamp(d.y, -1.0f, 1.0f)));
+}
+
+void CameraController::SyncTransform()
+{
+    const glm::mat3 basis(-Right(), Up(), Forward());
+    ComponentTransform& transform = m_cameraObject.GetTransform();
+    transform.SetPosition(m_position);
+    transform.SetRotation(glm::quat_cast(basis));
+    transform.UpdateGlobal(glm::mat4(1.0f));
 }
 
 void CameraController::Frame(const glm::vec3& center, float radius, bool resetOrientation, bool animate)
@@ -26,11 +68,11 @@ void CameraController::Frame(const glm::vec3& center, float radius, bool resetOr
     radius = std::max(radius, 0.001f);
     if (resetOrientation)
     {
-        m_camera.LookDirection(-glm::vec3(0.6f, 0.45f, 0.8f));
+        LookDirection(-glm::vec3(0.6f, 0.45f, 0.8f));
     }
 
-    const float distance = std::clamp(radius / std::sin(glm::radians(m_camera.GetFovDegrees()) * 0.5f) * 1.2f, kMinDistance, kMaxDistance);
-    const glm::vec3 targetPosition = center - m_camera.Forward() * distance;
+    const float distance = std::clamp(radius / std::sin(glm::radians(m_cameraComponent->GetFovDegrees()) * 0.5f) * 1.2f, kMinDistance, kMaxDistance);
+    const glm::vec3 targetPosition = center - Forward() * distance;
 
     m_moveSpeed = std::clamp(distance * 0.5f, 0.5f, kMaxSpeed);
 
@@ -43,9 +85,10 @@ void CameraController::Frame(const glm::vec3& center, float radius, bool resetOr
     else
     {
         m_focusing = false;
-        m_camera.SetPosition(targetPosition);
+        m_position = targetPosition;
         m_distance = distance;
     }
+    SyncTransform();
 }
 
 void CameraController::Update(const CameraInput& input, float deltaTime)
@@ -93,29 +136,29 @@ void CameraController::Update(const CameraInput& input, float deltaTime)
         UpdateFocusAnimation(deltaTime);
     }
     UpdateClipPlanes();
+    SyncTransform();
 }
 
 void CameraController::Fly(const CameraInput& input, float deltaTime)
 {
-    m_camera.SetYawPitch(m_camera.GetYaw() + input.mouseDelta.x * m_settings.lookSensitivity,
-                         m_camera.GetPitch() - input.mouseDelta.y * m_settings.lookSensitivity);
+    SetYawPitch(m_yaw + input.mouseDelta.x * m_settings.lookSensitivity, m_pitch - input.mouseDelta.y * m_settings.lookSensitivity);
 
     glm::vec3 direction(0.0f);
     if (input.moveForward)
     {
-        direction += m_camera.Forward();
+        direction += Forward();
     }
     if (input.moveBack)
     {
-        direction -= m_camera.Forward();
+        direction -= Forward();
     }
     if (input.moveRight)
     {
-        direction += m_camera.Right();
+        direction += Right();
     }
     if (input.moveLeft)
     {
-        direction -= m_camera.Right();
+        direction -= Right();
     }
     if (input.moveUp)
     {
@@ -134,41 +177,40 @@ void CameraController::Fly(const CameraInput& input, float deltaTime)
 
     const float blend = 1.0f - std::exp(-kVelocitySmoothing * deltaTime);
     m_velocity = glm::mix(m_velocity, targetVelocity, blend);
-    m_camera.SetPosition(m_camera.GetPosition() + m_velocity * deltaTime);
+    m_position += m_velocity * deltaTime;
 }
 
 void CameraController::Orbit(const CameraInput& input)
 {
     const glm::vec3 pivot = Pivot();
-    m_camera.SetYawPitch(m_camera.GetYaw() + input.mouseDelta.x * m_settings.lookSensitivity,
-                         m_camera.GetPitch() - input.mouseDelta.y * m_settings.lookSensitivity);
-    m_camera.SetPosition(pivot - m_camera.Forward() * m_distance);
+    SetYawPitch(m_yaw + input.mouseDelta.x * m_settings.lookSensitivity, m_pitch - input.mouseDelta.y * m_settings.lookSensitivity);
+    m_position = pivot - Forward() * m_distance;
 }
 
 void CameraController::Pan(const CameraInput& input)
 {
-    const float worldPerPixel = 2.0f * m_distance * std::tan(glm::radians(m_camera.GetFovDegrees()) * 0.5f) / std::max(input.viewportHeight, 1.0f);
-    const glm::vec3 offset = (-m_camera.Right() * input.mouseDelta.x + m_camera.Up() * input.mouseDelta.y) * worldPerPixel;
-    m_camera.SetPosition(m_camera.GetPosition() + offset);
+    const float worldPerPixel =
+        2.0f * m_distance * std::tan(glm::radians(m_cameraComponent->GetFovDegrees()) * 0.5f) / std::max(input.viewportHeight, 1.0f);
+    m_position += (-Right() * input.mouseDelta.x + Up() * input.mouseDelta.y) * worldPerPixel;
 }
 
 void CameraController::ZoomBy(float factor)
 {
     const glm::vec3 pivot = Pivot();
     m_distance = std::clamp(m_distance * factor, kMinDistance, kMaxDistance);
-    m_camera.SetPosition(pivot - m_camera.Forward() * m_distance);
+    m_position = pivot - Forward() * m_distance;
 }
 
 void CameraController::UpdateFocusAnimation(float deltaTime)
 {
     const float blend = 1.0f - std::exp(-kFocusSmoothing * deltaTime);
-    m_camera.SetPosition(glm::mix(m_camera.GetPosition(), m_focusPosition, blend));
+    m_position = glm::mix(m_position, m_focusPosition, blend);
     m_distance = glm::mix(m_distance, m_focusDistance, blend);
 
     const float tolerance = 1.0e-3f * m_focusDistance;
-    if (glm::distance(m_camera.GetPosition(), m_focusPosition) < tolerance && std::abs(m_distance - m_focusDistance) < tolerance)
+    if (glm::distance(m_position, m_focusPosition) < tolerance && std::abs(m_distance - m_focusDistance) < tolerance)
     {
-        m_camera.SetPosition(m_focusPosition);
+        m_position = m_focusPosition;
         m_distance = m_focusDistance;
         m_focusing = false;
     }
@@ -176,6 +218,6 @@ void CameraController::UpdateFocusAnimation(float deltaTime)
 
 void CameraController::UpdateClipPlanes()
 {
-    m_camera.SetClipPlanes(std::max(0.01f, m_distance * 0.002f), std::max(1000.0f, m_distance * 200.0f));
+    m_cameraComponent->SetClipPlanes(std::max(0.01f, m_distance * 0.002f), std::max(1000.0f, m_distance * 200.0f));
 }
-} 
+}
