@@ -7,8 +7,10 @@ struct SDL_Window;
 
 namespace Engine
 {
+
 struct SystemInfo
 {
+
     std::string cpuName;
     int cpuLogicalCores = 0;
     int cpuCacheLineBytes = 0;
@@ -46,11 +48,11 @@ struct MemoryInfo
     std::uint64_t systemTotalBytes = 0;
     std::uint64_t systemAvailableBytes = 0;
 
-    bool gpuAvailable = false;       
-    std::uint64_t gpuTotalKb = 0;   
+    bool gpuAvailable = false;
+    std::uint64_t gpuTotalKb = 0;
     std::uint64_t gpuFreeKb = 0;
 };
 
 SystemInfo QuerySystemInfo(SDL_Window* window);
 MemoryInfo QueryMemoryInfo();
-} 
+}

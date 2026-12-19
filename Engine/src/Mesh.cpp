@@ -46,30 +46,50 @@ std::shared_ptr<Mesh> Mesh::Create(std::string name, std::vector<Vertex> vertice
 Mesh::Mesh(std::string name, std::vector<Vertex> vertices, std::vector<std::uint32_t> indices)
     : m_name(std::move(name)), m_vertices(std::move(vertices)), m_indices(std::move(indices))
 {
-    if (!m_vertices.empty())
-    {
-        m_aabbMin = m_vertices.front().position;
-        m_aabbMax = m_vertices.front().position;
-        for (const Vertex& vertex : m_vertices)
-        {
-            m_aabbMin = glm::min(m_aabbMin, vertex.position);
-            m_aabbMax = glm::max(m_aabbMax, vertex.position);
-        }
-    }
+    ComputeAabb();
     Upload();
 }
 
 Mesh::~Mesh()
 {
-    ResourceStats::OnMeshDestroyed(m_vertices.size() * sizeof(Vertex) + m_indices.size() * sizeof(std::uint32_t));
+    ResourceStats::OnMeshDestroyed(GpuBytes());
     glDeleteBuffers(1, &m_vbo);
     glDeleteBuffers(1, &m_ebo);
     glDeleteVertexArrays(1, &m_vao);
+    DeleteNormalBuffers();
+}
 
+std::uint64_t Mesh::GpuBytes() const
+{
+    return m_vertices.size() * sizeof(Vertex) + m_indices.size() * sizeof(std::uint32_t);
+}
+
+void Mesh::ComputeAabb()
+{
+    if (m_vertices.empty())
+    {
+        m_aabbMin = glm::vec3(0.0f);
+        m_aabbMax = glm::vec3(0.0f);
+        return;
+    }
+    m_aabbMin = m_vertices.front().position;
+    m_aabbMax = m_vertices.front().position;
+    for (const Vertex& vertex : m_vertices)
+    {
+        m_aabbMin = glm::min(m_aabbMin, vertex.position);
+        m_aabbMax = glm::max(m_aabbMax, vertex.position);
+    }
+}
+
+void Mesh::DeleteNormalBuffers()
+{
     glDeleteBuffers(1, &m_triangleNormalsVbo);
     glDeleteVertexArrays(1, &m_triangleNormalsVao);
     glDeleteBuffers(1, &m_vertexNormalsVbo);
     glDeleteVertexArrays(1, &m_vertexNormalsVao);
+    m_triangleNormalsVbo = m_triangleNormalsVao = 0;
+    m_vertexNormalsVbo = m_vertexNormalsVao = 0;
+    m_triangleNormalsCount = m_vertexNormalsCount = 0;
 }
 
 void Mesh::Upload()
@@ -94,8 +114,25 @@ void Mesh::Upload()
 
     glBindVertexArray(0);
 
-    ResourceStats::OnMeshCreated(m_vertices.size() * sizeof(Vertex) + m_indices.size() * sizeof(std::uint32_t));
-    ENGINE_LOGF("Mesh '{}' uploaded: {} vertices, {} triangles", m_name, m_vertices.size(), GetTriangleCount());
+    ResourceStats::OnMeshCreated(GpuBytes());
+}
+
+void Mesh::SetData(std::vector<Vertex> vertices, std::vector<std::uint32_t> indices)
+{
+    ResourceStats::OnMeshDestroyed(GpuBytes());
+    m_vertices = std::move(vertices);
+    m_indices = std::move(indices);
+    ComputeAabb();
+
+    glBindVertexArray(m_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, m_vbo);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_vertices.size() * sizeof(Vertex)), m_vertices.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_ebo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_indices.size() * sizeof(std::uint32_t)), m_indices.data(), GL_STATIC_DRAW);
+    glBindVertexArray(0);
+
+    DeleteNormalBuffers();
+    ResourceStats::OnMeshCreated(GpuBytes());
 }
 
 void Mesh::Draw() const

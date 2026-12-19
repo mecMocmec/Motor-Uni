@@ -8,19 +8,30 @@ add_library(Engine STATIC
     src/Application.cpp
     src/CameraController.cpp
     src/ComponentCamera.cpp
+    src/ComponentMesh.cpp
+    src/ComponentTexture.cpp
     src/ComponentTransform.cpp
     src/DebugDraw.cpp
     src/Frustum.cpp
     src/GameObject.cpp
+    src/ImageData.cpp
+    src/Json.cpp
     src/Log.cpp
     src/Mesh.cpp
+    src/MeshData.cpp
     src/ModelImporter.cpp
+    src/Octree.cpp
+    src/Picking.cpp
     src/Primitives.cpp
+    src/Ray.cpp
     src/Renderer.cpp
+    src/ResourceManager.cpp
     src/ResourceStats.cpp
     src/Scene.cpp
+    src/SceneSerializer.cpp
     src/SystemInfo.cpp
     src/Texture.cpp
+    src/Uid.cpp
 )
 target_include_directories(Engine PUBLIC include)
 target_link_libraries(Engine

@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <chrono>
 #include <fstream>
 #include <iterator>
 #include <vector>
@@ -25,9 +24,9 @@ namespace Engine
 {
 namespace
 {
-std::vector<const Texture*>& Registry()
+std::vector<Texture*>& Registry()
 {
-    static std::vector<const Texture*> textures;
+    static std::vector<Texture*> textures;
     return textures;
 }
 
@@ -129,7 +128,12 @@ std::uint32_t UploadRgba(const unsigned char* pixels, int width, int height, boo
     glBindTexture(GL_TEXTURE_2D, 0);
     return id;
 }
-} 
+
+std::uint64_t MipmappedBytes(int width, int height)
+{
+    return static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * 4ull * 4ull / 3ull;
+}
+}
 
 void Texture::InitLoader()
 {
@@ -144,6 +148,43 @@ void Texture::ShutdownLoader()
     ilShutDown();
 }
 
+bool Texture::Decode(const std::string& utf8Path, ImageData& out)
+{
+    std::ifstream file(FromUtf8(utf8Path), std::ios::binary);
+    if (!file)
+    {
+        ENGINE_LOGF("Could not open texture '{}'", utf8Path);
+        return false;
+    }
+    const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (bytes.empty())
+    {
+        ENGINE_LOGF("Texture '{}' is empty", utf8Path);
+        return false;
+    }
+
+    ILuint image = 0;
+    ilGenImages(1, &image);
+    ilBindImage(image);
+
+    const bool loaded = ilLoadL(DevilTypeFromExtension(LowerExtension(utf8Path)), bytes.data(), static_cast<ILuint>(bytes.size())) == IL_TRUE &&
+                        ilConvertImage(IL_RGBA, IL_UNSIGNED_BYTE) == IL_TRUE;
+    if (!loaded)
+    {
+        ENGINE_LOGF("DevIL could not load '{}' (error 0x{:X})", utf8Path, static_cast<unsigned int>(ilGetError()));
+        ilDeleteImages(1, &image);
+        return false;
+    }
+
+    out.width = ilGetInteger(IL_IMAGE_WIDTH);
+    out.height = ilGetInteger(IL_IMAGE_HEIGHT);
+    out.channels = 4;
+    const unsigned char* data = ilGetData();
+    out.pixels.assign(data, data + static_cast<std::size_t>(out.width) * static_cast<std::size_t>(out.height) * 4u);
+    ilDeleteImages(1, &image);
+    return true;
+}
+
 TextureSettings& Texture::GetSettings()
 {
     static TextureSettings settings;
@@ -152,9 +193,13 @@ TextureSettings& Texture::GetSettings()
 
 void Texture::ApplySettings()
 {
-    for (const Texture* texture : Registry())
+    for (Texture* texture : Registry())
     {
-        texture->ApplyParameters();
+        if (!texture->m_pixelated)
+        {
+            texture->m_settings = GetSettings();
+            texture->ApplyParameters();
+        }
     }
 }
 
@@ -172,7 +217,7 @@ float Texture::MaxAnisotropy()
     return value;
 }
 
-const std::vector<const Texture*>& Texture::GetAll()
+const std::vector<Texture*>& Texture::GetAll()
 {
     return Registry();
 }
@@ -190,67 +235,57 @@ void Texture::ApplyParameters() const
         return;
     }
 
-    const TextureSettings& settings = GetSettings();
     glBindTexture(GL_TEXTURE_2D, m_id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, ToGl(settings.wrap));
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, ToGl(settings.wrap));
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, ToGl(settings.minFilter));
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, ToGl(settings.magFilter));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, ToGl(m_settings.wrap));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, ToGl(m_settings.wrap));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, ToGl(m_settings.minFilter));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, ToGl(m_settings.magFilter));
 
     if (MaxAnisotropy() > 1.0f)
     {
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY, std::clamp(settings.anisotropy, 1.0f, MaxAnisotropy()));
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY, std::clamp(m_settings.anisotropy, 1.0f, MaxAnisotropy()));
     }
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
-std::shared_ptr<Texture> Texture::LoadFromFile(const std::string& utf8Path)
+std::shared_ptr<Texture> Texture::CreateFromImage(const std::string& name, const ImageData& image, const TextureSettings& settings)
 {
-    const auto start = std::chrono::steady_clock::now();
-
-    std::ifstream file(FromUtf8(utf8Path), std::ios::binary);
-    if (!file)
+    if (image.width <= 0 || image.height <= 0 || image.pixels.size() < static_cast<std::size_t>(image.width) * static_cast<std::size_t>(image.height) * 4u)
     {
-        ENGINE_LOGF("Could not open texture '{}'", utf8Path);
         return nullptr;
     }
-    const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    if (bytes.empty())
-    {
-        ENGINE_LOGF("Texture '{}' is empty", utf8Path);
-        return nullptr;
-    }
-
-    ILuint image = 0;
-    ilGenImages(1, &image);
-    ilBindImage(image);
-
-    const bool loaded = ilLoadL(DevilTypeFromExtension(LowerExtension(utf8Path)), bytes.data(), static_cast<ILuint>(bytes.size())) == IL_TRUE &&
-                        ilConvertImage(IL_RGBA, IL_UNSIGNED_BYTE) == IL_TRUE;
-    if (!loaded)
-    {
-        ENGINE_LOGF("DevIL could not load '{}' (error 0x{:X})", utf8Path, static_cast<unsigned int>(ilGetError()));
-        ilDeleteImages(1, &image);
-        return nullptr;
-    }
-
-    const int width = ilGetInteger(IL_IMAGE_WIDTH);
-    const int height = ilGetInteger(IL_IMAGE_HEIGHT);
 
     std::shared_ptr<Texture> texture(new Texture());
-    texture->m_width = width;
-    texture->m_height = height;
-    texture->m_path = utf8Path;
-    texture->m_gpuBytes = static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * 4ull * 4ull / 3ull;
-    texture->m_id = UploadRgba(ilGetData(), width, height, false);
-    ilDeleteImages(1, &image);
-
+    texture->m_width = image.width;
+    texture->m_height = image.height;
+    texture->m_path = name;
+    texture->m_settings = settings;
+    texture->m_gpuBytes = MipmappedBytes(image.width, image.height);
+    texture->m_id = UploadRgba(image.pixels.data(), image.width, image.height, false);
     texture->Register();
     texture->ApplyParameters();
-
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-    ENGINE_LOGF("Texture '{}' loaded ({}x{}) in {} ms", utf8Path, width, height, elapsed.count());
     return texture;
+}
+
+void Texture::Update(const ImageData& image, const TextureSettings& settings)
+{
+    if (image.width <= 0 || image.height <= 0 || m_pixelated)
+    {
+        return;
+    }
+    ResourceStats::OnTextureDestroyed(m_gpuBytes);
+    m_width = image.width;
+    m_height = image.height;
+    m_settings = settings;
+    m_gpuBytes = MipmappedBytes(image.width, image.height);
+    ResourceStats::OnTextureCreated(m_gpuBytes);
+
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glBindTexture(GL_TEXTURE_2D, m_id);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image.width, image.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, image.pixels.data());
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    ApplyParameters();
 }
 
 std::shared_ptr<Texture> Texture::CreateCheckers()

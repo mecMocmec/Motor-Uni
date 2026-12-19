@@ -182,4 +182,25 @@ std::shared_ptr<Mesh> CreateCylinder()
 
     return Mesh::Create("Cylinder", std::move(vertices), std::move(indices));
 }
+
+std::shared_ptr<Mesh> CreateByName(const std::string& name)
+{
+    if (name == "Cube")
+    {
+        return CreateCube();
+    }
+    if (name == "Sphere")
+    {
+        return CreateSphere();
+    }
+    if (name == "Pyramid")
+    {
+        return CreatePyramid();
+    }
+    if (name == "Cylinder")
+    {
+        return CreateCylinder();
+    }
+    return nullptr;
+}
 }

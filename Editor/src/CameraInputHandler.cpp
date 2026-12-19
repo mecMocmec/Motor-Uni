@@ -15,7 +15,7 @@ bool IsShiftDown()
     const bool* keys = SDL_GetKeyboardState(nullptr);
     return keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
 }
-} 
+}
 
 bool CameraInputHandler::ProcessEvent(const SDL_Event& event, SDL_Window* window, bool textInputActive)
 {
@@ -28,6 +28,10 @@ bool CameraInputHandler::ProcessEvent(const SDL_Event& event, SDL_Window* window
         {
         case SDL_BUTTON_LEFT:
             mask = IsAltDown() ? kLeft : 0;
+            if (mask == 0 && m_sceneHovered && !IsCapturing())
+            {
+                m_clickRequested = true;
+            }
             break;
         case SDL_BUTTON_MIDDLE:
             mask = kMiddle;
@@ -38,13 +42,13 @@ bool CameraInputHandler::ProcessEvent(const SDL_Event& event, SDL_Window* window
         default:
             break;
         }
-                
+
         if (mask != 0 && (m_sceneHovered || IsCapturing()))
         {
             const bool wasCapturing = IsCapturing();
             m_captureMask |= mask;
             if (!wasCapturing)
-            {                
+            {
                 SDL_SetWindowRelativeMouseMode(window, true);
             }
         }
@@ -154,6 +158,13 @@ bool CameraInputHandler::ConsumeFocusRequest()
     return requested;
 }
 
+bool CameraInputHandler::ConsumeClick()
+{
+    const bool requested = m_clickRequested;
+    m_clickRequested = false;
+    return requested;
+}
+
 void CameraInputHandler::ReleaseCapture(SDL_Window* window)
 {
     if (IsCapturing())
@@ -162,4 +173,4 @@ void CameraInputHandler::ReleaseCapture(SDL_Window* window)
         SDL_SetWindowRelativeMouseMode(window, false);
     }
 }
-} 
+}

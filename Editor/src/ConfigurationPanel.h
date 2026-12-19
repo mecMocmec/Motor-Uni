@@ -2,12 +2,14 @@
 
 #include <array>
 
-namespace Engine {
-    class Application;
+namespace Engine
+{
+class Application;
 }
 
 namespace Editor
 {
+
 class ConfigurationPanel
 {
 public:

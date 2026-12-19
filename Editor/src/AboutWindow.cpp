@@ -36,7 +36,7 @@ std::string CopyrightLine()
     }
     return line;
 }
-} // namespace
+}
 
 void AboutWindow::Draw(const Engine::SystemInfo& info, bool& open) const
 {
@@ -78,4 +78,4 @@ void AboutWindow::Draw(const Engine::SystemInfo& info, bool& open) const
     }
     ImGui::End();
 }
-} 
+}

@@ -25,12 +25,24 @@ void AccumulateAabb(const GameObject& gameObject, glm::vec3& outMin, glm::vec3& 
 }
 }
 
-GameObject::GameObject(std::string name, GameObject* parent) : m_name(std::move(name)), m_parent(parent)
+GameObject::GameObject(std::string name, GameObject* parent) : m_uid(GenerateUid()), m_name(std::move(name)), m_parent(parent)
 {
     m_transform = &AddComponent<ComponentTransform>();
 }
 
 GameObject::~GameObject() = default;
+
+bool GameObject::IsActiveInHierarchy() const
+{
+    for (const GameObject* current = this; current != nullptr; current = current->m_parent)
+    {
+        if (!current->m_active)
+        {
+            return false;
+        }
+    }
+    return true;
+}
 
 GameObject& GameObject::CreateChild(std::string name)
 {
@@ -41,6 +53,27 @@ GameObject& GameObject::CreateChild(std::string name)
 void GameObject::RemoveChild(const GameObject* child)
 {
     std::erase_if(m_children, [child](const std::unique_ptr<GameObject>& candidate) { return candidate.get() == child; });
+}
+
+std::unique_ptr<GameObject> GameObject::DetachChild(const GameObject* child)
+{
+    for (auto it = m_children.begin(); it != m_children.end(); ++it)
+    {
+        if (it->get() == child)
+        {
+            std::unique_ptr<GameObject> detached = std::move(*it);
+            m_children.erase(it);
+            detached->m_parent = nullptr;
+            return detached;
+        }
+    }
+    return nullptr;
+}
+
+void GameObject::AdoptChild(std::unique_ptr<GameObject> child)
+{
+    child->m_parent = this;
+    m_children.push_back(std::move(child));
 }
 
 bool GameObject::IsDescendantOf(const GameObject* ancestor) const

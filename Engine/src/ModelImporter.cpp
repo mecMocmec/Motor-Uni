@@ -1,11 +1,6 @@
 #include "Engine/ModelImporter.h"
 
-#include "Engine/ComponentMesh.h"
-#include "Engine/ComponentTexture.h"
-#include "Engine/ComponentTransform.h"
-#include "Engine/GameObject.h"
 #include "Engine/Log.h"
-#include "Engine/Scene.h"
 #include "PathUtil.h"
 
 #include <assimp/cimport.h>
@@ -14,10 +9,9 @@
 
 #include <algorithm>
 #include <cctype>
-#include <chrono>
 #include <filesystem>
-#include <memory>
 #include <system_error>
+#include <unordered_set>
 #include <vector>
 
 namespace Engine::ModelImporter
@@ -30,25 +24,7 @@ aiLogStream g_logStream{};
 bool g_logAttached = false;
 std::string g_resourcesRoot;
 
-struct ImportContext
-{
-    ImportContext(const aiScene& importedScene, fs::path directory)
-        : scene(importedScene),
-          modelDirectory(std::move(directory)),
-          meshes(importedScene.mNumMeshes),
-          textures(importedScene.mNumMaterials),
-          textureTried(importedScene.mNumMaterials, false)
-    {
-    }
-
-    const aiScene& scene;
-    fs::path modelDirectory;
-    std::vector<std::shared_ptr<Mesh>> meshes;
-    std::vector<std::shared_ptr<Texture>> textures;
-    std::vector<bool> textureTried;
-};
-
-void AssimpLogCallback(const char* message, char* user)
+void AssimpLogCallback(const char* message, char* )
 {
     std::string text(message);
     while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
@@ -67,48 +43,6 @@ std::string ToLowerAscii(std::string text)
 bool IsTriangleMesh(const aiMesh& mesh)
 {
     return (mesh.mPrimitiveTypes & aiPrimitiveType_TRIANGLE) != 0 && mesh.mNumFaces > 0;
-}
-
-std::shared_ptr<Mesh> ConvertMesh(const aiMesh& source)
-{
-    const bool hasNormals = source.HasNormals();
-    const bool hasUvs = source.HasTextureCoords(0);
-
-    std::vector<Vertex> vertices;
-    vertices.reserve(source.mNumVertices);
-    for (unsigned int i = 0; i < source.mNumVertices; ++i)
-    {
-        Vertex vertex{};
-        vertex.position = glm::vec3(source.mVertices[i].x, source.mVertices[i].y, source.mVertices[i].z);
-        vertex.normal = hasNormals ? glm::vec3(source.mNormals[i].x, source.mNormals[i].y, source.mNormals[i].z) : glm::vec3(0.0f, 1.0f, 0.0f);
-        vertex.uv = hasUvs ? glm::vec2(source.mTextureCoords[0][i].x, source.mTextureCoords[0][i].y) : glm::vec2(0.0f);
-        vertices.push_back(vertex);
-    }
-
-    std::vector<std::uint32_t> indices;
-    indices.reserve(static_cast<std::size_t>(source.mNumFaces) * 3);
-    for (unsigned int i = 0; i < source.mNumFaces; ++i)
-    {
-        const aiFace& face = source.mFaces[i];
-        if (face.mNumIndices != 3)
-        {
-            ENGINE_LOG("WARNING: geometry face with != 3 indices, skipped");
-            continue;
-        }
-        indices.insert(indices.end(), {face.mIndices[0], face.mIndices[1], face.mIndices[2]});
-    }
-
-    const std::string name = source.mName.length > 0 ? source.mName.C_Str() : "Mesh";
-    return Mesh::Create(name, std::move(vertices), std::move(indices));
-}
-
-std::shared_ptr<Mesh> GetOrCreateMesh(ImportContext& context, unsigned int index)
-{
-    if (context.meshes[index] == nullptr)
-    {
-        context.meshes[index] = ConvertMesh(*context.scene.mMeshes[index]);
-    }
-    return context.meshes[index];
 }
 
 fs::path SearchByName(const fs::path& root, const std::string& lowerFileName)
@@ -158,99 +92,152 @@ fs::path FindTextureFile(const std::string& referenced, const fs::path& modelDir
     return found;
 }
 
-std::shared_ptr<Texture> GetOrLoadTexture(ImportContext& context, unsigned int materialIndex)
+std::string ResolveTexture(const aiScene& scene, const aiMesh& mesh, const fs::path& modelDirectory)
 {
-    if (materialIndex >= context.textures.size())
+    if (mesh.mMaterialIndex >= scene.mNumMaterials)
     {
-        return nullptr;
+        return {};
     }
-    if (context.textureTried[materialIndex])
-    {
-        return context.textures[materialIndex];
-    }
-    context.textureTried[materialIndex] = true;
-
-    const aiMaterial* material = context.scene.mMaterials[materialIndex];
-    if (aiGetMaterialTextureCount(material, aiTextureType_DIFFUSE) == 0)
-    {
-        return nullptr;
-    }
-
+    const aiMaterial* material = scene.mMaterials[mesh.mMaterialIndex];
+    const aiTextureType candidates[] = {aiTextureType_DIFFUSE, aiTextureType_BASE_COLOR, aiTextureType_UNKNOWN};
     aiString path;
-    if (aiGetMaterialTexture(material, aiTextureType_DIFFUSE, 0, &path, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr) != aiReturn_SUCCESS)
+    bool foundSlot = false;
+    for (const aiTextureType type : candidates)
     {
-        return nullptr;
+        if (aiGetMaterialTextureCount(material, type) > 0 &&
+            aiGetMaterialTexture(material, type, 0, &path, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr) == aiReturn_SUCCESS)
+        {
+            foundSlot = true;
+            break;
+        }
+    }
+    if (!foundSlot)
+    {
+        ENGINE_LOGF("Material {} of the model has no diffuse texture", mesh.mMaterialIndex);
+        return {};
     }
 
     const std::string referenced = path.C_Str();
     if (referenced.empty() || referenced.front() == '*')
     {
-        ENGINE_LOGF("Embedded textures are not supported ('{}')", referenced);
-        return nullptr;
+        return {};
     }
-
-    const fs::path file = FindTextureFile(referenced, context.modelDirectory);
+    const fs::path file = FindTextureFile(referenced, modelDirectory);
     if (file.empty())
     {
         ENGINE_LOGF("Texture '{}' referenced by the model was not found", referenced);
-        return nullptr;
+        return {};
     }
-
-    context.textures[materialIndex] = Texture::LoadFromFile(ToUtf8(file));
-    return context.textures[materialIndex];
+    return ToUtf8(file);
 }
 
-void AttachMesh(GameObject& gameObject, unsigned int meshIndex, ImportContext& context)
+glm::vec4 ResolveColor(const aiScene& scene, const aiMesh& mesh)
 {
-    const aiMesh& source = *context.scene.mMeshes[meshIndex];
-    gameObject.AddComponent<ComponentMesh>(GetOrCreateMesh(context, meshIndex));
-
-    if (std::shared_ptr<Texture> texture = GetOrLoadTexture(context, source.mMaterialIndex))
+    if (mesh.mMaterialIndex >= scene.mNumMaterials)
     {
-        gameObject.AddComponent<ComponentTexture>(std::move(texture));
+        return glm::vec4(0.0f);
     }
+    aiColor3D color(0.8f, 0.8f, 0.8f);
+    if (scene.mMaterials[mesh.mMaterialIndex]->Get(AI_MATKEY_COLOR_DIFFUSE, color) != aiReturn_SUCCESS)
+    {
+        return glm::vec4(0.0f);
+    }
+    return glm::vec4(color.r, color.g, color.b, 1.0f);
 }
 
-void ImportNode(const aiNode& node, GameObject& parent, ImportContext& context)
+MeshData ConvertMesh(const aiMesh& source, float scale)
 {
-    GameObject& gameObject = parent.CreateChild(node.mName.length > 0 ? node.mName.C_Str() : "Node");
+    MeshData data;
+    data.name = source.mName.length > 0 ? source.mName.C_Str() : "Mesh";
+
+    const bool hasNormals = source.HasNormals();
+    const bool hasUvs = source.HasTextureCoords(0);
+
+    data.vertices.reserve(source.mNumVertices);
+    for (unsigned int i = 0; i < source.mNumVertices; ++i)
+    {
+        Vertex vertex{};
+        vertex.position = glm::vec3(source.mVertices[i].x, source.mVertices[i].y, source.mVertices[i].z) * scale;
+        vertex.normal = hasNormals ? glm::vec3(source.mNormals[i].x, source.mNormals[i].y, source.mNormals[i].z) : glm::vec3(0.0f, 1.0f, 0.0f);
+        vertex.uv = hasUvs ? glm::vec2(source.mTextureCoords[0][i].x, source.mTextureCoords[0][i].y) : glm::vec2(0.0f);
+        data.vertices.push_back(vertex);
+    }
+
+    data.indices.reserve(static_cast<std::size_t>(source.mNumFaces) * 3);
+    for (unsigned int i = 0; i < source.mNumFaces; ++i)
+    {
+        const aiFace& face = source.mFaces[i];
+        if (face.mNumIndices == 3)
+        {
+            data.indices.insert(data.indices.end(), {face.mIndices[0], face.mIndices[1], face.mIndices[2]});
+        }
+    }
+
+    if (!data.vertices.empty())
+    {
+        data.aabbMin = data.vertices.front().position;
+        data.aabbMax = data.vertices.front().position;
+        for (const Vertex& vertex : data.vertices)
+        {
+            data.aabbMin = glm::min(data.aabbMin, vertex.position);
+            data.aabbMax = glm::max(data.aabbMax, vertex.position);
+        }
+    }
+    return data;
+}
+
+void ImportNode(const aiNode& node, int parent, const ImportSettings& settings, const std::vector<int>& meshMap,
+                const std::unordered_set<std::string>& ignored, ImportedModel& out)
+{
+    if (parent >= 0 && ignored.count(node.mName.C_Str()) > 0)
+    {
+        return;
+    }
 
     aiVector3D scaling;
     aiQuaternion rotation;
     aiVector3D position;
     node.mTransformation.Decompose(scaling, rotation, position);
 
-    ComponentTransform& transform = gameObject.GetTransform();
-    transform.SetPosition(glm::vec3(position.x, position.y, position.z));
-    transform.SetRotation(glm::quat(rotation.w, rotation.x, rotation.y, rotation.z));
-    transform.SetScale(glm::vec3(scaling.x, scaling.y, scaling.z));
+    ImportedNode imported;
+    imported.name = node.mName.length > 0 ? node.mName.C_Str() : "Node";
+    imported.parent = parent;
+    imported.position = glm::vec3(position.x, position.y, position.z) * settings.globalScale;
+    imported.rotation = glm::quat(rotation.w, rotation.x, rotation.y, rotation.z);
+    imported.scale = glm::vec3(scaling.x, scaling.y, scaling.z);
 
-    std::vector<unsigned int> meshIndices;
+    std::vector<int> meshIndices;
     for (unsigned int i = 0; i < node.mNumMeshes; ++i)
     {
-        if (IsTriangleMesh(*context.scene.mMeshes[node.mMeshes[i]]))
+        const int mapped = meshMap[node.mMeshes[i]];
+        if (mapped >= 0)
         {
-            meshIndices.push_back(node.mMeshes[i]);
+            meshIndices.push_back(mapped);
         }
     }
-
     if (meshIndices.size() == 1)
     {
-        AttachMesh(gameObject, meshIndices.front(), context);
+        imported.meshIndex = meshIndices.front();
     }
-    else
+
+    const int index = static_cast<int>(out.nodes.size());
+    out.nodes.push_back(imported);
+
+    if (meshIndices.size() > 1)
     {
-        for (const unsigned int index : meshIndices)
+        for (const int meshIndex : meshIndices)
         {
-            const aiMesh& source = *context.scene.mMeshes[index];
-            GameObject& child = gameObject.CreateChild(source.mName.length > 0 ? source.mName.C_Str() : "Mesh");
-            AttachMesh(child, index, context);
+            ImportedNode child;
+            child.name = out.meshes[static_cast<std::size_t>(meshIndex)].name;
+            child.parent = index;
+            child.meshIndex = meshIndex;
+            out.nodes.push_back(child);
         }
     }
 
     for (unsigned int i = 0; i < node.mNumChildren; ++i)
     {
-        ImportNode(*node.mChildren[i], gameObject, context);
+        ImportNode(*node.mChildren[i], index, settings, meshMap, ignored, out);
     }
 }
 }
@@ -282,34 +269,71 @@ void SetResourcesRoot(const std::string& utf8Path)
     g_resourcesRoot = utf8Path;
 }
 
-GameObject* Load(Scene& scene, const std::string& utf8Path, GameObject* parent)
+bool Import(const std::string& utf8Path, const ImportSettings& settings, ImportedModel& out)
 {
-    const auto start = std::chrono::steady_clock::now();
     ENGINE_LOGF("Importing '{}'", utf8Path);
 
     const unsigned int flags = aiProcess_Triangulate | aiProcess_GenSmoothNormals | aiProcess_JoinIdenticalVertices | aiProcess_SortByPType;
-    const aiScene* imported = aiImportFile(utf8Path.c_str(), flags);
-    if (imported == nullptr || imported->mRootNode == nullptr || !imported->HasMeshes())
+    const aiScene* scene = aiImportFile(utf8Path.c_str(), flags);
+    if (scene == nullptr || scene->mRootNode == nullptr || !scene->HasMeshes())
     {
         ENGINE_LOGF("Error loading '{}': {}", utf8Path, aiGetErrorString());
-        if (imported != nullptr)
+        if (scene != nullptr)
         {
-            aiReleaseImport(imported);
+            aiReleaseImport(scene);
         }
-        return nullptr;
+        return false;
     }
 
-    ImportContext context(*imported, FromUtf8(utf8Path).parent_path());
-    GameObject& owner = (parent != nullptr) ? *parent : scene.GetRoot();
-    ImportNode(*imported->mRootNode, owner, context);
+    out = ImportedModel{};
+    out.name = ToUtf8(FromUtf8(utf8Path).stem());
+    const fs::path modelDirectory = FromUtf8(utf8Path).parent_path();
 
-    GameObject& root = *owner.GetChildren().back();
-    root.SetName(ToUtf8(FromUtf8(utf8Path).stem()));
+    std::vector<int> meshMap(scene->mNumMeshes, -1);
+    for (unsigned int i = 0; i < scene->mNumMeshes; ++i)
+    {
+        const aiMesh& source = *scene->mMeshes[i];
+        if (!IsTriangleMesh(source))
+        {
+            continue;
+        }
+        meshMap[i] = static_cast<int>(out.meshes.size());
+        out.meshes.push_back(ConvertMesh(source, settings.globalScale));
+        out.meshTextureFiles.push_back(ResolveTexture(*scene, source, modelDirectory));
+        out.meshColors.push_back(out.meshTextureFiles.back().empty() ? ResolveColor(*scene, source) : glm::vec4(0.0f));
+    }
 
-    aiReleaseImport(imported);
+    std::unordered_set<std::string> ignored;
+    if (settings.ignoreCamerasAndLights)
+    {
+        for (unsigned int i = 0; i < scene->mNumCameras; ++i)
+        {
+            ignored.insert(scene->mCameras[i]->mName.C_Str());
+        }
+        for (unsigned int i = 0; i < scene->mNumLights; ++i)
+        {
+            ignored.insert(scene->mLights[i]->mName.C_Str());
+        }
+    }
 
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-    ENGINE_LOGF("Model '{}' loaded in {} ms", root.GetName(), elapsed.count());
-    return &root;
+    ImportNode(*scene->mRootNode, -1, settings, meshMap, ignored, out);
+    aiReleaseImport(scene);
+
+    if (out.nodes.empty())
+    {
+        return false;
+    }
+
+    if (settings.zUpToYUp)
+    {
+        const glm::quat fix = glm::angleAxis(glm::radians(-90.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+        ImportedNode& root = out.nodes.front();
+        root.rotation = fix * root.rotation;
+        root.position = fix * root.position;
+    }
+    out.nodes.front().name = out.name;
+
+    ENGINE_LOGF("Model '{}' parsed: {} nodes, {} meshes", out.name, out.nodes.size(), out.meshes.size());
+    return true;
 }
 }

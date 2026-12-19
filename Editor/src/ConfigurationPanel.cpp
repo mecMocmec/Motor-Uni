@@ -31,12 +31,12 @@ float KbToMb(std::uint64_t kilobytes)
 {
     return static_cast<float>(static_cast<double>(kilobytes) / 1024.0);
 }
-} // namespace
+}
 
 void ConfigurationPanel::Draw(Engine::Application& app, bool& open, bool cameraCapturing)
 {
     ImGui::SetNextWindowSize(ImVec2(460.0f, 680.0f), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin("Configuracion", &open))
+    if (ImGui::Begin("Configuration", &open))
     {
         DrawFpsSection(app);
         DrawWindowSection(app);
@@ -205,9 +205,16 @@ void ConfigurationPanel::DrawRendererSection(Engine::Application& app)
     ImGui::Checkbox("Draw AABBs", &settings.drawAabbs);
     ImGui::Checkbox("Draw camera frustums", &settings.drawCameraFrustums);
     ImGui::Checkbox("Highlight selection", &settings.highlightSelection);
+    ImGui::Checkbox("Use octree (static GameObjects)", &settings.useOctree);
+    ImGui::Checkbox("Draw octree", &settings.drawOctree);
+    ImGui::Checkbox("Draw last picking ray", &settings.drawPickRay);
 
     const Engine::RenderStats& stats = renderer.GetStats();
     ImGui::Text("Meshes: %d total, %d drawn, %d culled", stats.meshesTotal, stats.meshesDrawn, stats.meshesCulled);
+    ImGui::Text("Culling AABB tests this frame: %d", stats.aabbTests);
+    const Engine::PickResult& pick = app.GetLastPick();
+    ImGui::Text("Last pick: %s (%d AABB tests, %d triangle tests)", pick.gameObject != nullptr ? pick.gameObject->GetName().c_str() : "nothing", pick.aabbTests,
+                pick.triangleTests);
     ImGui::Separator();
 
     ImGui::BeginDisabled();
@@ -374,7 +381,7 @@ void ConfigurationPanel::DrawTexturesSection()
     }
 
     ImGui::Separator();
-    const std::vector<const Engine::Texture*>& textures = Engine::Texture::GetAll();
+    const std::vector<Engine::Texture*>& textures = Engine::Texture::GetAll();
     ImGui::Text("Loaded textures: %zu", textures.size());
     if (!textures.empty() && ImGui::BeginTable("textures", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
     {
@@ -455,7 +462,6 @@ void ConfigurationPanel::DrawMemorySection(Engine::Application& app)
         ImGui::TextDisabled("GPU memory: not reported by this driver");
     }
 
-    // Historial del consum del procés, una mostra cada 0,25 s.
     m_memoryTimer += ImGui::GetIO().DeltaTime;
     if (m_memoryTimer >= 0.25f)
     {
@@ -516,4 +522,4 @@ void ConfigurationPanel::DrawSoftwareSection(Engine::Application& app)
     ImGui::Separator();
     ImGui::Text("Platform: %s   Video driver: %s", info.platform.c_str(), info.videoDriver.c_str());
 }
-} // namespace Editor
+}

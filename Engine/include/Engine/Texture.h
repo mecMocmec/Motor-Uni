@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Engine/ImageData.h"
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -45,17 +47,20 @@ public:
     static void InitLoader();
     static void ShutdownLoader();
 
-    static std::shared_ptr<Texture> LoadFromFile(const std::string& utf8Path);
+    static bool Decode(const std::string& utf8Path, ImageData& out);
+    static std::shared_ptr<Texture> CreateFromImage(const std::string& name, const ImageData& image, const TextureSettings& settings);
     static std::shared_ptr<Texture> CreateCheckers();
 
     static TextureSettings& GetSettings();
-    static void ApplySettings(); 
+    static void ApplySettings();
     static float MaxAnisotropy();
-    static const std::vector<const Texture*>& GetAll();
+    static const std::vector<Texture*>& GetAll();
 
     ~Texture();
     Texture(const Texture&) = delete;
     Texture& operator=(const Texture&) = delete;
+
+    void Update(const ImageData& image, const TextureSettings& settings);
 
     std::uint32_t GetId() const { return m_id; }
     int GetWidth() const { return m_width; }
@@ -74,5 +79,6 @@ private:
     std::string m_path;
     bool m_pixelated = false;
     std::uint64_t m_gpuBytes = 0;
+    TextureSettings m_settings;
 };
-} 
+}

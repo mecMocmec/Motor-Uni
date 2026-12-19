@@ -5,6 +5,7 @@
 
 namespace Engine
 {
+
 inline std::string ToUtf8(const std::filesystem::path& path)
 {
     const std::u8string text = path.u8string();

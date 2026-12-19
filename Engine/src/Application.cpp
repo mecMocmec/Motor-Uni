@@ -2,9 +2,11 @@
 
 #include "Engine/ComponentMesh.h"
 #include "Engine/ComponentTexture.h"
+#include "Engine/ComponentTransform.h"
 #include "Engine/Log.h"
 #include "Engine/ModelImporter.h"
 #include "Engine/Primitives.h"
+#include "Engine/SceneSerializer.h"
 #include "Engine/Texture.h"
 #include "GLInclude.h"
 #include "PathUtil.h"
@@ -13,7 +15,6 @@
 #include <cctype>
 #include <cmath>
 #include <filesystem>
-#include <system_error>
 
 namespace Engine
 {
@@ -23,28 +24,6 @@ std::string ToLower(std::string text)
 {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return text;
-}
-
-int ApplyTexture(GameObject& gameObject, const std::shared_ptr<Texture>& texture)
-{
-    int applied = 0;
-    if (gameObject.GetComponent<ComponentMesh>() != nullptr)
-    {
-        if (ComponentTexture* component = gameObject.GetComponent<ComponentTexture>())
-        {
-            component->SetTexture(texture);
-        }
-        else
-        {
-            gameObject.AddComponent<ComponentTexture>(texture);
-        }
-        ++applied;
-    }
-    for (const auto& child : gameObject.GetChildren())
-    {
-        applied += ApplyTexture(*child, texture);
-    }
-    return applied;
 }
 
 std::string LowerExtension(const std::string& path)
@@ -57,7 +36,34 @@ std::string LowerExtension(const std::string& path)
     }
     return ToLower(path.substr(dot));
 }
-} 
+
+int ApplyTexture(GameObject& gameObject, Uid textureUid)
+{
+    int applied = 0;
+    ResourceManager* resources = ResourceManager::Instance();
+    if (gameObject.GetComponent<ComponentMesh>() != nullptr && resources != nullptr)
+    {
+        std::shared_ptr<Texture> texture = resources->AcquireTexture(textureUid);
+        if (texture != nullptr)
+        {
+            if (ComponentTexture* component = gameObject.GetComponent<ComponentTexture>())
+            {
+                component->SetTexture(texture, textureUid);
+            }
+            else
+            {
+                gameObject.AddComponent<ComponentTexture>(texture, textureUid);
+            }
+            ++applied;
+        }
+    }
+    for (const auto& child : gameObject.GetChildren())
+    {
+        applied += ApplyTexture(*child, textureUid);
+    }
+    return applied;
+}
+}
 
 bool Application::Init(const char* title, int width, int height)
 {
@@ -125,6 +131,9 @@ bool Application::Init(const char* title, int width, int height)
                 m_systemInfo.displayRefreshRate);
     ENGINE_LOGF("Libraries: SDL {}, DevIL {}, Assimp {}, GLM {}", m_systemInfo.sdlVersion, m_systemInfo.devilVersion, m_systemInfo.assimpVersion,
                 m_systemInfo.glmVersion);
+
+    const char* basePath = SDL_GetBasePath();
+    m_resources.Init(std::filesystem::path(basePath != nullptr ? basePath : ""));
     LoadDefaultModel();
 
     m_lastTicksNs = SDL_GetTicksNS();
@@ -137,6 +146,8 @@ void Application::Shutdown()
     if (m_glContext != nullptr)
     {
         m_scene.Clear();
+        m_playSnapshot.clear();
+        m_resources.Shutdown();
         m_renderer.Shutdown();
         SDL_GL_DestroyContext(m_glContext);
         m_glContext = nullptr;
@@ -178,18 +189,193 @@ void Application::Update()
     m_deltaTime = std::min(static_cast<float>(now - m_lastTicksNs) / 1.0e9f, 0.1f);
     m_lastTicksNs = now;
     RecordFrame(m_deltaTime);
+    UpdateClock();
 
     m_scene.Update();
 }
 
-bool Application::LoadModel(const std::string& utf8Path)
+void Application::UpdateClock()
 {
-    GameObject* root = ModelImporter::Load(m_scene, utf8Path);
-    if (root == nullptr)
+    m_clock.realDeltaTime = m_deltaTime;
+    m_clock.realTime += m_deltaTime;
+
+    float gameDelta = 0.0f;
+    if (m_playState == PlayState::Playing)
     {
-        return false;
+        gameDelta = m_deltaTime * m_clock.timeScale;
+        ++m_clock.frameCount;
+    }
+    else if (m_playState == PlayState::Paused && m_stepRequested)
+    {
+        gameDelta = (1.0f / 60.0f) * m_clock.timeScale;
+        ++m_clock.frameCount;
+    }
+    m_stepRequested = false;
+
+    m_clock.deltaTime = gameDelta;
+    m_clock.time += gameDelta;
+}
+
+void Application::SetTimeScale(float timeScale)
+{
+    m_clock.timeScale = std::clamp(timeScale, 0.0f, 8.0f);
+}
+
+void Application::Play()
+{
+    if (m_playState == PlayState::Stopped)
+    {
+        m_playSnapshot = SceneSerializer::SaveToString(m_scene);
+        m_clock.frameCount = 0;
+        m_clock.time = 0.0f;
+        m_clock.deltaTime = 0.0f;
+        m_playState = PlayState::Playing;
+        ENGINE_LOG("Play: the scene state was saved");
+    }
+    else if (m_playState == PlayState::Paused)
+    {
+        m_playState = PlayState::Playing;
+    }
+}
+
+void Application::Pause()
+{
+    if (m_playState == PlayState::Playing)
+    {
+        m_playState = PlayState::Paused;
+    }
+    else if (m_playState == PlayState::Paused)
+    {
+        m_playState = PlayState::Playing;
+    }
+}
+
+void Application::Stop()
+{
+    if (m_playState == PlayState::Stopped)
+    {
+        return;
+    }
+    m_playState = PlayState::Stopped;
+    SceneSerializer::LoadFromString(m_scene, m_playSnapshot);
+    m_clock.frameCount = 0;
+    m_clock.time = 0.0f;
+    m_clock.deltaTime = 0.0f;
+    ENGINE_LOG("Stop: the initial scene state was restored");
+}
+
+void Application::Step()
+{
+    if (m_playState == PlayState::Paused)
+    {
+        m_stepRequested = true;
+    }
+}
+
+bool Application::SaveScene(const std::string& utf8Path)
+{
+    const bool ok = SceneSerializer::SaveToFile(m_scene, utf8Path);
+    if (ok)
+    {
+        m_scenePath = utf8Path;
+    }
+    return ok;
+}
+
+bool Application::LoadScene(const std::string& utf8Path)
+{
+    if (m_playState != PlayState::Stopped)
+    {
+        Stop();
+    }
+    const bool ok = SceneSerializer::LoadFromFile(m_scene, utf8Path);
+    if (ok)
+    {
+        m_scenePath = utf8Path;
+    }
+    return ok;
+}
+
+bool Application::ImportAndInstantiate(const std::string& utf8Path)
+{
+    const Uid uid = m_resources.ImportFile(utf8Path);
+    return uid != 0 && InstantiateModel(uid) != nullptr;
+}
+
+GameObject* Application::InstantiateModel(Uid modelUid)
+{
+    Json description;
+    if (!m_resources.ReadModelDescription(modelUid, description))
+    {
+        ENGINE_LOG("The model description could not be read from the Library");
+        return nullptr;
     }
 
+    const Json& nodes = description.At("Nodes");
+    if (nodes.Size() == 0)
+    {
+        return nullptr;
+    }
+
+    std::vector<GameObject*> created(nodes.Size(), nullptr);
+    for (std::size_t i = 0; i < nodes.Size(); ++i)
+    {
+        const Json& node = nodes.Item(i);
+        const int parentIndex = node.At("Parent").AsInt(-1);
+        GameObject* parent = &m_scene.GetRoot();
+        if (parentIndex >= 0 && static_cast<std::size_t>(parentIndex) < i && created[static_cast<std::size_t>(parentIndex)] != nullptr)
+        {
+            parent = created[static_cast<std::size_t>(parentIndex)];
+        }
+
+        GameObject& gameObject = parent->CreateChild(node.At("Name").AsString());
+        created[i] = &gameObject;
+        gameObject.SetStatic(true);
+
+        ComponentTransform& transform = gameObject.GetTransform();
+        const Json& translation = node.At("Translation");
+        const Json& rotation = node.At("Rotation");
+        const Json& scale = node.At("Scale");
+        if (translation.Size() >= 3)
+        {
+            transform.SetPosition(glm::vec3(translation.Item(0).AsFloat(), translation.Item(1).AsFloat(), translation.Item(2).AsFloat()));
+        }
+        if (rotation.Size() >= 4)
+        {
+            transform.SetRotation(glm::quat(rotation.Item(3).AsFloat(1.0f), rotation.Item(0).AsFloat(), rotation.Item(1).AsFloat(), rotation.Item(2).AsFloat()));
+        }
+        if (scale.Size() >= 3)
+        {
+            transform.SetScale(glm::vec3(scale.Item(0).AsFloat(1.0f), scale.Item(1).AsFloat(1.0f), scale.Item(2).AsFloat(1.0f)));
+        }
+
+        const Uid meshUid = node.At("Mesh").AsUint();
+        if (meshUid != 0)
+        {
+            if (std::shared_ptr<Mesh> mesh = m_resources.AcquireMesh(meshUid))
+            {
+                ComponentMesh& meshComponent = gameObject.AddComponent<ComponentMesh>(mesh, meshUid);
+                const Json& color = node.At("Color");
+                if (color.Size() >= 3)
+                {
+                    meshComponent.SetColor(glm::vec3(color.Item(0).AsFloat(), color.Item(1).AsFloat(), color.Item(2).AsFloat()));
+                }
+            }
+        }
+        const Uid textureUid = node.At("Texture").AsUint();
+        if (textureUid != 0)
+        {
+            if (std::shared_ptr<Texture> texture = m_resources.AcquireTexture(textureUid))
+            {
+                gameObject.AddComponent<ComponentTexture>(texture, textureUid);
+            }
+        }
+    }
+
+    GameObject* root = created.front();
+    root->SetName(description.At("Name").AsString());
+
+    m_scene.MarkOctreeDirty();
     m_scene.Update();
     m_scene.Select(root);
 
@@ -197,40 +383,55 @@ bool Application::LoadModel(const std::string& utf8Path)
     glm::vec3 boundsMax;
     if (root->ComputeWorldAabb(boundsMin, boundsMax))
     {
-        const glm::vec3 center = (boundsMin + boundsMax) * 0.5f;
-        const float radius = glm::length(boundsMax - boundsMin) * 0.5f;
-        m_editorCamera.Frame(center, radius, true, false);
+        m_editorCamera.Frame((boundsMin + boundsMax) * 0.5f, glm::length(boundsMax - boundsMin) * 0.5f, true, false);
     }
-    return true;
+    ENGINE_LOGF("Model '{}' added to the scene", root->GetName());
+    return root;
+}
+
+int Application::ApplyTextureToSelection(Uid textureUid)
+{
+    GameObject* selected = m_scene.GetSelected();
+    return selected != nullptr ? ApplyTexture(*selected, textureUid) : 0;
+}
+
+const PickResult& Application::PickAndSelect(const Ray& ray, float missLength)
+{
+    m_lastPick = PickGameObject(m_scene, ray, m_renderer.GetSettings().useOctree);
+    m_scene.Select(m_lastPick.gameObject);
+    m_renderer.SetPickRay(ray, m_lastPick.gameObject != nullptr ? m_lastPick.distance : missLength);
+    return m_lastPick;
 }
 
 void Application::LoadDefaultModel()
 {
-    const char* basePath = SDL_GetBasePath();
-    const std::filesystem::path resources = std::filesystem::path(basePath != nullptr ? basePath : "") / "Assets" / "Resources";
-    ENGINE_LOGF("Looking for the default model in '{}'", ToUtf8(resources));
-    ModelImporter::SetResourcesRoot(ToUtf8(resources));
-
-    std::error_code error;
-    if (std::filesystem::is_directory(resources, error))
+    Uid chosen = 0;
+    for (const auto& entry : m_resources.GetResources())
     {
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(resources, error))
+        const Resource& resource = entry.second;
+        if (resource.type != ResourceType::Model)
         {
-            if (!entry.is_regular_file())
-            {
-                continue;
-            }
-            const std::string fileName = ToLower(ToUtf8(entry.path().filename()));
-            if (fileName.find("baker") != std::string::npos && LowerExtension(fileName) == ".fbx" && LoadModel(ToUtf8(entry.path())))
-            {
-                return;
-            }
+            continue;
+        }
+        if (chosen == 0)
+        {
+            chosen = resource.uid;
+        }
+        if (ToLower(resource.assetsFile).find("environment") != std::string::npos)
+        {
+            chosen = resource.uid;
+            break;
         }
     }
 
-    ENGINE_LOG("Default model (baker_house .fbx) not found: creating a cube instead");
+    if (chosen != 0 && InstantiateModel(chosen) != nullptr)
+    {
+        return;
+    }
+
+    ENGINE_LOG("No model found in Assets: creating a cube instead");
     GameObject& cube = m_scene.CreateGameObject("Cube");
-    cube.AddComponent<ComponentMesh>(Primitives::CreateCube());
+    cube.AddComponent<ComponentMesh>(Primitives::CreateCube(), 0, "Cube");
 }
 
 void Application::HandleDroppedFile(const std::string& utf8Path)
@@ -240,20 +441,21 @@ void Application::HandleDroppedFile(const std::string& utf8Path)
     const std::string extension = LowerExtension(utf8Path);
     if (extension == ".fbx")
     {
-        LoadModel(utf8Path);
+        ImportAndInstantiate(utf8Path);
     }
-    else if (extension == ".png" || extension == ".dds")
+    else if (extension == ".png" || extension == ".dds" || extension == ".tga" || extension == ".jpg" || extension == ".jpeg" || extension == ".bmp")
     {
-        GameObject* selected = m_scene.GetSelected();
-        if (selected == nullptr)
+        const Uid uid = m_resources.ImportFile(utf8Path);
+        if (uid == 0)
         {
-            ENGINE_LOG("Select a GameObject before dropping a texture");
             return;
         }
-        if (const std::shared_ptr<Texture> texture = Texture::LoadFromFile(utf8Path))
+        if (m_scene.GetSelected() == nullptr)
         {
-            ENGINE_LOGF("Texture applied to {} GameObject(s) under '{}'", ApplyTexture(*selected, texture), selected->GetName());
+            ENGINE_LOG("Texture imported. Select a GameObject and drop it again to apply it");
+            return;
         }
+        ENGINE_LOGF("Texture applied to {} GameObject(s)", ApplyTextureToSelection(uid));
     }
     else
     {
@@ -357,13 +559,13 @@ void Application::SetVSync(bool vsync)
     }
 }
 
-MemoryInfo Application::QueryMemory() const
-{
-    return QueryMemoryInfo();
-}
-
 float Application::TimeSeconds() const
 {
     return static_cast<float>(SDL_GetTicks()) / 1000.0f;
+}
+
+MemoryInfo Application::QueryMemory() const
+{
+    return QueryMemoryInfo();
 }
 }

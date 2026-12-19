@@ -1,20 +1,15 @@
 #pragma once
 
+#include "Engine/ImportSettings.h"
+#include "Engine/ImportedModel.h"
+
 #include <string>
 
-namespace Engine
-{
-class GameObject;
-class Scene;
-
-
-namespace ModelImporter
+namespace Engine::ModelImporter
 {
 void Init();
 void Shutdown();
-
 void SetResourcesRoot(const std::string& utf8Path);
 
-GameObject* Load(Scene& scene, const std::string& utf8Path, GameObject* parent = nullptr);
-} 
-} 
+bool Import(const std::string& utf8Path, const ImportSettings& settings, ImportedModel& out);
+}

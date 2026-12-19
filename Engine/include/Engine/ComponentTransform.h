@@ -23,6 +23,7 @@ public:
     void SetScale(const glm::vec3& scale) { m_scale = scale; }
     void SetRotation(const glm::quat& rotation);
     void SetEulerDegrees(const glm::vec3& eulerDegrees);
+    void SetFromMatrix(const glm::mat4& matrix);
 
     glm::mat4 GetLocalMatrix() const;
     const glm::mat4& GetGlobalMatrix() const { return m_global; }
@@ -36,4 +37,4 @@ private:
     glm::vec3 m_eulerDegrees{0.0f};
     glm::mat4 m_global{1.0f};
 };
-} 
+}

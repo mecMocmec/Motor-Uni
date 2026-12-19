@@ -30,6 +30,8 @@ public:
     void DrawTriangleNormals() const;
     void DrawVertexNormals() const;
 
+    void SetData(std::vector<Vertex> vertices, std::vector<std::uint32_t> indices);
+
     const std::string& GetName() const { return m_name; }
     const std::vector<Vertex>& GetVertices() const { return m_vertices; }
     const std::vector<std::uint32_t>& GetIndices() const { return m_indices; }
@@ -40,7 +42,10 @@ public:
 
 private:
     Mesh(std::string name, std::vector<Vertex> vertices, std::vector<std::uint32_t> indices);
+    void ComputeAabb();
     void Upload();
+    void DeleteNormalBuffers();
+    std::uint64_t GpuBytes() const;
 
     std::string m_name;
     std::vector<Vertex> m_vertices;

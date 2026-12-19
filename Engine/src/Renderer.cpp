@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace Engine
 {
@@ -49,6 +50,8 @@ uniform sampler2D ourTexture;
 uniform int use_texture;
 uniform int use_flat_color;
 uniform vec3 flat_color;
+uniform int use_material_color;
+uniform vec3 material_color;
 
 void main()
 {
@@ -64,6 +67,11 @@ void main()
     {
         color = texture(ourTexture, vTexCoord);
     }
+    else if (use_material_color == 1)
+    {
+        float light = 0.55 + 0.45 * max(dot(normalize(vNormal), normalize(vec3(0.4, 0.8, 0.5))), 0.0);
+        color = vec4(material_color * light, 1.0);
+    }
     else
     {
         color = vec4(normalize(vNormal) * 0.5 + 0.5, 1.0);
@@ -75,6 +83,8 @@ const glm::vec3 kColorVisible(0.2f, 0.9f, 0.3f);
 const glm::vec3 kColorCulled(0.95f, 0.2f, 0.2f);
 const glm::vec3 kColorCameraFrustum(1.0f, 1.0f, 1.0f);
 const glm::vec3 kColorSelectionBox(1.0f, 0.9f, 0.1f);
+const glm::vec3 kColorOctree(0.3f, 0.5f, 1.0f);
+const glm::vec3 kColorPickRay(1.0f, 0.2f, 1.0f);
 
 GLuint CompileShader(GLenum type, const char* source)
 {
@@ -184,6 +194,8 @@ bool Renderer::Init()
     m_locUseTexture = glGetUniformLocation(m_program, "use_texture");
     m_locUseFlatColor = glGetUniformLocation(m_program, "use_flat_color");
     m_locFlatColor = glGetUniformLocation(m_program, "flat_color");
+    m_locUseMaterialColor = glGetUniformLocation(m_program, "use_material_color");
+    m_locMaterialColor = glGetUniformLocation(m_program, "material_color");
 
     m_checkers = Texture::CreateCheckers();
     m_debug.Init();
@@ -291,15 +303,32 @@ void Renderer::RenderScene(const Scene& scene, const ComponentCamera& camera)
     m_stats = RenderStats{};
     Frustum cullingFrustum;
     const Frustum* activeFrustum = nullptr;
+    std::unordered_set<const GameObject*> visibleStatic;
+    const std::unordered_set<const GameObject*>* visibleStaticPtr = nullptr;
     if (m_settings.frustumCulling)
     {
         const ComponentCamera* sceneCamera = FindSceneCamera(scene.GetRoot());
         const bool useSceneCamera = m_settings.cullingSource == CullingSource::SceneCamera && sceneCamera != nullptr;
         cullingFrustum = (useSceneCamera ? *sceneCamera : camera).GetFrustum(aspect);
         activeFrustum = &cullingFrustum;
+
+        if (m_settings.useOctree && !scene.GetOctree().IsEmpty())
+        {
+            std::vector<GameObject*> candidates;
+            scene.GetOctree().Intersect(cullingFrustum, candidates, m_stats.aabbTests);
+            for (GameObject* candidate : candidates)
+            {
+                ++m_stats.aabbTests;
+                if (cullingFrustum.Test(candidate->GetWorldAabb()) != FrustumResult::Outside)
+                {
+                    visibleStatic.insert(candidate);
+                }
+            }
+            visibleStaticPtr = &visibleStatic;
+        }
     }
 
-    DrawGameObject(scene.GetRoot(), activeFrustum);
+    DrawGameObject(scene.GetRoot(), activeFrustum, visibleStaticPtr);
     DrawSelectionHighlight(scene.GetSelected());
     DrawDebugLines(scene, aspect, activeFrustum);
 
@@ -310,7 +339,7 @@ void Renderer::RenderScene(const Scene& scene, const ComponentCamera& camera)
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-void Renderer::DrawGameObject(const GameObject& gameObject, const Frustum* cullingFrustum)
+void Renderer::DrawGameObject(const GameObject& gameObject, const Frustum* cullingFrustum, const std::unordered_set<const GameObject*>* visibleStatic)
 {
     if (!gameObject.IsActive())
     {
@@ -321,7 +350,19 @@ void Renderer::DrawGameObject(const GameObject& gameObject, const Frustum* culli
     if (meshComponent != nullptr && meshComponent->IsActive() && meshComponent->GetMesh() != nullptr)
     {
         ++m_stats.meshesTotal;
-        const bool culled = cullingFrustum != nullptr && gameObject.HasAabb() && cullingFrustum->Test(gameObject.GetWorldAabb()) == FrustumResult::Outside;
+        bool culled = false;
+        if (cullingFrustum != nullptr && gameObject.HasAabb())
+        {
+            if (visibleStatic != nullptr && gameObject.IsStatic())
+            {
+                culled = visibleStatic->count(&gameObject) == 0;
+            }
+            else
+            {
+                ++m_stats.aabbTests;
+                culled = cullingFrustum->Test(gameObject.GetWorldAabb()) == FrustumResult::Outside;
+            }
+        }
         if (culled)
         {
             ++m_stats.meshesCulled;
@@ -341,6 +382,12 @@ void Renderer::DrawGameObject(const GameObject& gameObject, const Frustum* culli
             }
 
             glUniform1i(m_locUseTexture, texture != nullptr ? 1 : 0);
+            const bool useMaterialColor = texture == nullptr && meshComponent->HasColor();
+            glUniform1i(m_locUseMaterialColor, useMaterialColor ? 1 : 0);
+            if (useMaterialColor)
+            {
+                glUniform3fv(m_locMaterialColor, 1, glm::value_ptr(meshComponent->GetColor()));
+            }
             if (texture != nullptr)
             {
                 glActiveTexture(GL_TEXTURE0);
@@ -374,7 +421,7 @@ void Renderer::DrawGameObject(const GameObject& gameObject, const Frustum* culli
 
     for (const auto& child : gameObject.GetChildren())
     {
-        DrawGameObject(*child, cullingFrustum);
+        DrawGameObject(*child, cullingFrustum, visibleStatic);
     }
 }
 
@@ -439,6 +486,20 @@ void Renderer::DrawDebugLines(const Scene& scene, float aspect, const Frustum* c
         {
             m_debug.AddBox(box, kColorSelectionBox);
         }
+    }
+
+    if (m_settings.drawOctree)
+    {
+        std::vector<Aabb> boxes;
+        scene.GetOctree().CollectBoxes(boxes);
+        for (const Aabb& box : boxes)
+        {
+            m_debug.AddBox(box, kColorOctree);
+        }
+    }
+    if (m_settings.drawPickRay && m_hasPickRay)
+    {
+        m_debug.AddLine(m_pickRay.origin, m_pickRay.origin + m_pickRay.direction * m_pickLength, kColorPickRay);
     }
 
     if (m_debug.IsEmpty())

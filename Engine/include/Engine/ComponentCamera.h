@@ -2,6 +2,7 @@
 
 #include "Engine/Component.h"
 #include "Engine/Frustum.h"
+#include "Engine/Ray.h"
 
 #include <glm/glm.hpp>
 
@@ -27,6 +28,7 @@ public:
     glm::mat4 GetViewMatrix() const;
     glm::mat4 GetProjectionMatrix(float aspectRatio) const;
     Frustum GetFrustum(float aspectRatio) const;
+    Ray ScreenRay(float ndcX, float ndcY, float aspectRatio) const;
 
 private:
     float m_fovDegrees = 60.0f;

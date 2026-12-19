@@ -4,6 +4,7 @@
 
 namespace Engine::ResourceStats
 {
+
 struct Snapshot
 {
     int meshCount = 0;
@@ -18,4 +19,4 @@ void OnMeshCreated(std::uint64_t bytes);
 void OnMeshDestroyed(std::uint64_t bytes);
 void OnTextureCreated(std::uint64_t bytes);
 void OnTextureDestroyed(std::uint64_t bytes);
-} 
+}
